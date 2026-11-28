@@ -63,6 +63,19 @@ function dateTime(value?: string | null) {
   return value ? new Date(value).toLocaleString("vi-VN") : "—";
 }
 
+/** Convert an ISO / backend datetime string to the value format required by <input type="datetime-local">. */
+function toDateTimeLocal(value: string) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Convert a datetime-local input value back to an ISO string the backend accepts. */
+function fromDateTimeLocal(value: string) {
+  return new Date(value).toISOString();
+}
+
 export function SubscriptionManagement() {
   const scope = useStoreScope();
   const isAdmin = scope.profile?.role === "ROLE_ADMIN";
@@ -278,22 +291,24 @@ function PlanCard({
 
 function AdminSubscriptions({ subscriptions }: { subscriptions: ReturnType<typeof useQuery<StoreSubscription[]>> }) {
   const queryClient = useQueryClient();
-  const [drafts, setDrafts] = useState<Record<number, { plan: SubscriptionPlan; status: SubscriptionStatus }>>({});
+  const [drafts, setDrafts] = useState<Record<number, { plan: SubscriptionPlan; status: SubscriptionStatus; currentPeriodEnd?: string }>>({});
   const subscriptionPagination = useClientPagination(subscriptions.data ?? [], 12);
   const update = useMutation({
     mutationFn: ({
       subscription,
       plan,
       status,
+      currentPeriodEnd,
     }: {
       subscription: StoreSubscription;
       plan: SubscriptionPlan;
       status: SubscriptionStatus;
+      currentPeriodEnd?: string;
     }) =>
       api<StoreSubscription>(`/api/subscriptions/store/${subscription.storeId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan, status }),
+        body: JSON.stringify({ plan, status, ...(currentPeriodEnd ? { currentPeriodEnd } : {}) }),
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["subscriptions", "all"] });
@@ -342,7 +357,11 @@ function AdminSubscriptions({ subscriptions }: { subscriptions: ReturnType<typeo
                 </thead>
                 <tbody>
                   {subscriptionPagination.pageItems.map((subscription) => {
-                    const draft = drafts[subscription.id] ?? { plan: subscription.plan, status: subscription.status };
+                    const draft = drafts[subscription.id] ?? { plan: subscription.plan, status: subscription.status, currentPeriodEnd: subscription.currentPeriodEnd ?? undefined };
+                    const hasChanges =
+                      draft.plan !== subscription.plan ||
+                      draft.status !== subscription.status ||
+                      (draft.currentPeriodEnd !== undefined && draft.currentPeriodEnd !== (subscription.currentPeriodEnd ?? undefined));
                     return (
                       <tr key={subscription.id} className="border-b last:border-0">
                         <td className="px-2 py-3">
@@ -387,14 +406,24 @@ function AdminSubscriptions({ subscriptions }: { subscriptions: ReturnType<typeo
                             ))}
                           </select>
                         </td>
-                        <td className="px-2 py-3 whitespace-nowrap">{dateTime(subscription.currentPeriodEnd)}</td>
+                        <td className="px-2 py-3 whitespace-nowrap">
+                          <input
+                            type="datetime-local"
+                            aria-label={`Chu kỳ kết thúc của ${subscription.storeBrand}`}
+                            value={draft.currentPeriodEnd ? toDateTimeLocal(draft.currentPeriodEnd) : ""}
+                            onChange={(event) =>
+                              setDrafts((previous) => ({
+                                ...previous,
+                                [subscription.id]: { ...draft, currentPeriodEnd: event.target.value ? fromDateTimeLocal(event.target.value) : undefined },
+                              }))
+                            }
+                            className={fieldClassName}
+                          />
+                        </td>
                         <td className="px-2 py-3 text-right">
                           <PrimaryButton
                             type="button"
-                            disabled={
-                              update.isPending ||
-                              (draft.plan === subscription.plan && draft.status === subscription.status)
-                            }
+                            disabled={update.isPending || !hasChanges}
                             onClick={() => update.mutate({ subscription, ...draft })}
                           >
                             Lưu
