@@ -71,9 +71,9 @@ function toDateTimeLocal(value: string) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** Convert a datetime-local input value back to an ISO string the backend accepts. */
+/** Convert a datetime-local input value back to a LocalDateTime ISO string without UTC shift or trailing Z. */
 function fromDateTimeLocal(value: string) {
-  return new Date(value).toISOString();
+  return value.length === 16 ? `${value}:00` : value;
 }
 
 export function SubscriptionManagement() {
@@ -310,7 +310,12 @@ function AdminSubscriptions({ subscriptions }: { subscriptions: ReturnType<typeo
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ plan, status, ...(currentPeriodEnd ? { currentPeriodEnd } : {}) }),
       }),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
+      setDrafts((previous) => {
+        const next = { ...previous };
+        delete next[variables.subscription.id];
+        return next;
+      });
       void queryClient.invalidateQueries({ queryKey: ["subscriptions", "all"] });
       toast.success("Đã cập nhật subscription");
     },
@@ -357,11 +362,17 @@ function AdminSubscriptions({ subscriptions }: { subscriptions: ReturnType<typeo
                 </thead>
                 <tbody>
                   {subscriptionPagination.pageItems.map((subscription) => {
-                    const draft = drafts[subscription.id] ?? { plan: subscription.plan, status: subscription.status, currentPeriodEnd: subscription.currentPeriodEnd ?? undefined };
+                    const defaultPeriodEnd = subscription.currentPeriodEnd
+                      ? toDateTimeLocal(subscription.currentPeriodEnd)
+                      : "";
+                    const draft = drafts[subscription.id] ?? { plan: subscription.plan, status: subscription.status };
+                    const periodEndValue = draft.currentPeriodEnd ?? defaultPeriodEnd;
+                    const periodEndChanged =
+                      draft.currentPeriodEnd !== undefined &&
+                      draft.currentPeriodEnd !== "" &&
+                      draft.currentPeriodEnd !== defaultPeriodEnd;
                     const hasChanges =
-                      draft.plan !== subscription.plan ||
-                      draft.status !== subscription.status ||
-                      (draft.currentPeriodEnd !== undefined && draft.currentPeriodEnd !== (subscription.currentPeriodEnd ?? undefined));
+                      draft.plan !== subscription.plan || draft.status !== subscription.status || periodEndChanged;
                     return (
                       <tr key={subscription.id} className="border-b last:border-0">
                         <td className="px-2 py-3">
@@ -410,11 +421,14 @@ function AdminSubscriptions({ subscriptions }: { subscriptions: ReturnType<typeo
                           <input
                             type="datetime-local"
                             aria-label={`Chu kỳ kết thúc của ${subscription.storeBrand}`}
-                            value={draft.currentPeriodEnd ? toDateTimeLocal(draft.currentPeriodEnd) : ""}
+                            value={periodEndValue}
                             onChange={(event) =>
                               setDrafts((previous) => ({
                                 ...previous,
-                                [subscription.id]: { ...draft, currentPeriodEnd: event.target.value ? fromDateTimeLocal(event.target.value) : undefined },
+                                [subscription.id]: {
+                                  ...draft,
+                                  currentPeriodEnd: event.target.value || undefined,
+                                },
                               }))
                             }
                             className={fieldClassName}
@@ -424,7 +438,16 @@ function AdminSubscriptions({ subscriptions }: { subscriptions: ReturnType<typeo
                           <PrimaryButton
                             type="button"
                             disabled={update.isPending || !hasChanges}
-                            onClick={() => update.mutate({ subscription, ...draft })}
+                            onClick={() =>
+                              update.mutate({
+                                subscription,
+                                plan: draft.plan,
+                                status: draft.status,
+                                currentPeriodEnd: periodEndChanged
+                                  ? fromDateTimeLocal(draft.currentPeriodEnd!)
+                                  : undefined,
+                              })
+                            }
                           >
                             Lưu
                           </PrimaryButton>
